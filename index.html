@@ -1819,6 +1819,8 @@
 
     function updateRule() {
       var unit = el("rateUnit").value === "minute" ? "per minute" : "per second";
+      el("tempoTestBtn").textContent = "Tap tempo (" + unit + ")";
+      el("tempoTitle").textContent = "Tap tempo (" + unit + ")";
       el("rule").textContent =
         "Score when the bar reaches " + samplePasses() + " on-rate " +
         skillName() + "(s) at " +
@@ -2338,7 +2340,7 @@
         <div id="goalHelper" class="presetStatus">Goal helper loading...</div>
         <div class="buttons presetButtons helperButtons">
           <button id="applySuggestedGoalsBtn" type="button">Apply suggested goals</button>
-          <button id="tempoTestBtn" type="button">Tap tempo</button>
+          <button id="tempoTestBtn" type="button">Tap tempo (per second)</button>
         </div>
 
         <div class="buttons">
@@ -2437,7 +2439,7 @@
   </div>
   <div id="tempoOverlay" class="numericPadOverlay" hidden>
     <section class="numericPad tempoPad" role="dialog" aria-modal="true" aria-labelledby="tempoTitle">
-      <div id="tempoTitle" class="numericPadTitle">Tap tempo</div>
+      <div id="tempoTitle" class="numericPadTitle">Tap tempo (per second)</div>
       <div id="tempoReadout" class="numericPadValue" aria-live="polite">0.00</div>
       <button id="tempoTapBtn" class="tempoTap" type="button">Tap</button>
       <div class="numericPadActions">
