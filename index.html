@@ -197,6 +197,20 @@
       min-height: 44px;
     }
     .helperButtons {
+      grid-template-columns: 1fr 1fr;
+    }
+    .tempoPad .numericPadValue {
+      font-size: clamp(42px, 12vw, 72px);
+      text-align: center;
+    }
+    .tempoTap {
+      background: #80d68a;
+      font-size: clamp(34px, 10vw, 58px);
+      min-height: 180px;
+      margin-top: 10px;
+      width: 100%;
+    }
+    .tempoPad .numericPadActions {
       grid-template-columns: 1fr;
     }
     .goalHelperDetail {
@@ -1017,6 +1031,7 @@
     var pauseStartedAt = 0;
     var totalPauseMs = 0;
     var timerId = null;
+    var roundTimeAdjustmentSeconds = 0;
     var passTimes = [];
     var points = 0;
     var lastPointPassCount = 0;
@@ -1032,6 +1047,7 @@
     var numericPadReplaceOnNext = false;
     var numericPadOnSave = null;
     var numericPadLabel = "number";
+    var tempoTapTimes = [];
     var notesStorageKey = "gymnasticsRateGameNotes";
     var skillPresetStorageKey = "gymnasticsRateGameSkillPresets";
     var hiddenBuiltInPresetStorageKey = "gymnasticsRateGameHiddenBuiltInSkillPresets";
@@ -1271,6 +1287,10 @@
 
     function roundSeconds() {
       return num("roundMin", 2, 0.1) * 60;
+    }
+
+    function activeRoundSeconds() {
+      return roundSeconds() + roundTimeAdjustmentSeconds;
     }
 
     function pointGoal() {
@@ -1769,6 +1789,34 @@
       setSkillPresetStatus("Applied suggested goals.");
     }
 
+    function openTempoTest() {
+      tempoTapTimes = [];
+      el("tempoReadout").textContent = "0.00";
+      el("tempoOverlay").hidden = false;
+      window.requestAnimationFrame(function() {
+        el("tempoTapBtn").focus();
+      });
+    }
+
+    function closeTempoTest() {
+      tempoTapTimes = [];
+      el("tempoReadout").textContent = "0.00";
+      el("tempoOverlay").hidden = true;
+      el("tempoTestBtn").focus();
+    }
+
+    function recordTempoTap() {
+      tempoTapTimes.push(Date.now());
+      if (tempoTapTimes.length < 2) {
+        el("tempoReadout").textContent = "0.00";
+        return;
+      }
+
+      var spanSeconds = (tempoTapTimes[tempoTapTimes.length - 1] - tempoTapTimes[0]) / 1000;
+      var ratePerSecond = spanSeconds > 0 ? (tempoTapTimes.length - 1) / spanSeconds : 0;
+      el("tempoReadout").textContent = displayRate(ratePerSecond).toFixed(2);
+    }
+
     function updateRule() {
       var unit = el("rateUnit").value === "minute" ? "per minute" : "per second";
       el("rule").textContent =
@@ -1784,7 +1832,7 @@
     }
 
     function refreshGameDisplay() {
-      var round = roundSeconds();
+      var round = running ? activeRoundSeconds() : roundSeconds();
       var left = running ? round - (activeMs() / 1000) : round;
       var progress = running ? currentMeterProgress(activeMs()) : meterProgress;
 
@@ -1800,7 +1848,7 @@
 
       if (!running) return;
 
-      var round = roundSeconds();
+      var round = activeRoundSeconds();
       var elapsed = activeMs() / 1000;
       var left = round - elapsed;
 
@@ -1880,6 +1928,7 @@
       startedAt = Date.now();
       pauseStartedAt = 0;
       totalPauseMs = 0;
+      roundTimeAdjustmentSeconds = 0;
       passTimes = [];
       points = 0;
       lastPointPassCount = 0;
@@ -1915,7 +1964,7 @@
         pauseStartedAt = Date.now();
         setPauseButtonText("Resume");
         playPauseSound();
-        setStatus("Paused. Double-tap Points, Passes, or Current rate to edit the goal or target rate.");
+        setStatus("Paused. Double-tap Time, Points, Passes, or Current rate to edit it.");
       } else {
         paused = false;
         totalPauseMs = totalPauseMs + (Date.now() - pauseStartedAt);
@@ -1928,6 +1977,23 @@
 
     function editPausedStat(setting) {
       if (!running || !paused) return;
+
+      if (setting === "time") {
+        var remainingSeconds = Math.max(0.1, activeRoundSeconds() - (activeMs() / 1000));
+        el("remainingTimeMin").value = String(parseFloat((remainingSeconds / 60).toFixed(2)));
+        openNumericPad("remainingTimeMin", {
+          title: "Set remaining minutes",
+          label: "remaining minutes",
+          onSave: function(value) {
+            roundTimeAdjustmentSeconds = (value * 60) + (activeMs() / 1000) - roundSeconds();
+            reminderPlayed = false;
+            lastTickSecond = null;
+            refreshGameDisplay();
+            setStatus("Remaining time changed to " + timeText(value * 60) + ".");
+          }
+        });
+        return;
+      }
 
       var config = {
         points: {
@@ -1983,6 +2049,7 @@
     function resetRound(silent) {
       running = false;
       paused = false;
+      roundTimeAdjustmentSeconds = 0;
       setFocusMode(false);
       if (timerId !== null) {
         clearInterval(timerId);
@@ -2118,6 +2185,12 @@
       bind("saveSkillPresetBtn", "click", saveCurrentSkillPreset);
       bind("deleteSkillPresetBtn", "click", deleteSelectedSkillPreset);
       bind("applySuggestedGoalsBtn", "click", applySuggestedGoals);
+      bind("tempoTestBtn", "click", openTempoTest);
+      bind("tempoTapBtn", "click", recordTempoTap);
+      bind("tempoCloseBtn", "click", closeTempoTest);
+      bind("tempoOverlay", "click", function(event) {
+        if (event.target === el("tempoOverlay")) closeTempoTest();
+      });
       bind("startBtn", "click", startRound);
       bind("pauseBtn", "click", pauseRound);
       bind("resetBtn", "click", resetRound);
@@ -2129,6 +2202,7 @@
       bindPausedStatEdit("pointsStat", "points");
       bindPausedStatEdit("passesStat", "passes");
       bindPausedStatEdit("rateStat", "rate");
+      bindPausedStatEdit("timeStat", "time");
       bindNumericPadInput("targetRate", "target rate");
       bindNumericPadInput("samplePasses", "sample passes");
       bindNumericPadInput("roundMin", "round minutes");
@@ -2153,6 +2227,17 @@
       bind("notes", "change", saveNotes);
 
       document.addEventListener("keydown", function(e) {
+        if (!el("tempoOverlay").hidden) {
+          if (e.code === "Space") {
+            e.preventDefault();
+            recordTempoTap();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            closeTempoTest();
+          }
+          return;
+        }
+
         if (numericPadInputId) {
           if (e.key >= "0" && e.key <= "9") {
             e.preventDefault();
@@ -2253,6 +2338,7 @@
         <div id="goalHelper" class="presetStatus">Goal helper loading...</div>
         <div class="buttons presetButtons helperButtons">
           <button id="applySuggestedGoalsBtn" type="button">Apply suggested goals</button>
+          <button id="tempoTestBtn" type="button">Tap tempo</button>
         </div>
 
         <div class="buttons">
@@ -2269,8 +2355,9 @@
           <div id="pointsStat" class="stat" title="While paused, double-tap to change the point goal"><div class="statName">Points</div><div class="statVal" id="points">0</div></div>
           <div id="passesStat" class="stat" title="While paused, double-tap to change the passes goal"><div class="statName">Passes</div><div class="statVal" id="passes">0</div></div>
           <div id="rateStat" class="stat" title="While paused, double-tap to change the target rate"><div class="statName">Current rate</div><div class="statVal" id="rateNow">0.00</div></div>
-          <div class="stat"><div class="statName">Time</div><div class="statVal" id="timeLeft">2:00</div></div>
+          <div id="timeStat" class="stat" title="While paused, double-tap to change the remaining time"><div class="statName">Time</div><div class="statVal" id="timeLeft">2:00</div></div>
         </div>
+        <input id="remainingTimeMin" type="hidden" value="2" min="0.1" data-numeric-type="decimal">
 
         <button id="plusBtn" class="plus" type="button">+</button>
 
@@ -2345,6 +2432,16 @@
         <button id="numericPadClear" class="numericPadClear" type="button">Clear</button>
         <button id="numericPadCancel" class="numericPadCancel" type="button">Cancel</button>
         <button id="numericPadDone" class="numericPadDone" type="button">Done</button>
+      </div>
+    </section>
+  </div>
+  <div id="tempoOverlay" class="numericPadOverlay" hidden>
+    <section class="numericPad tempoPad" role="dialog" aria-modal="true" aria-labelledby="tempoTitle">
+      <div id="tempoTitle" class="numericPadTitle">Tap tempo</div>
+      <div id="tempoReadout" class="numericPadValue" aria-live="polite">0.00</div>
+      <button id="tempoTapBtn" class="tempoTap" type="button">Tap</button>
+      <div class="numericPadActions">
+        <button id="tempoCloseBtn" class="numericPadDone" type="button">Close</button>
       </div>
     </section>
   </div>
