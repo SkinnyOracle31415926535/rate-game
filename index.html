@@ -1282,6 +1282,13 @@
       if (node) node.textContent = text;
     }
 
+    function resetSkillPresetDeleteConfirmation() {
+      var button = el("deleteSkillPresetBtn");
+      if (!button) return;
+      delete button.dataset.confirmKey;
+      button.textContent = "Delete";
+    }
+
     function collectSkillPreset() {
       return {
         name: skillName(),
@@ -1423,7 +1430,14 @@
         return;
       }
 
-      if (!confirm("Delete saved settings for " + preset.name + "?")) return;
+      var deleteButton = el("deleteSkillPresetBtn");
+      if (deleteButton.dataset.confirmKey !== key) {
+        deleteButton.dataset.confirmKey = key;
+        deleteButton.textContent = "Confirm delete";
+        setSkillPresetStatus("Click Confirm delete to remove " + preset.name + ".");
+        return;
+      }
+      resetSkillPresetDeleteConfirmation();
       if (!skillStorageCanChange()) return;
 
       var builtInKey = "";
@@ -2371,6 +2385,7 @@
 
       bind("skill", "input", updateSelectedSkillPreset);
       bind("skillPreset", "change", function() {
+        resetSkillPresetDeleteConfirmation();
         var key = el("skillPreset").value;
         if (key) applySkillPreset(key);
       });
