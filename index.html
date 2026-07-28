@@ -33,6 +33,10 @@
       padding: 8px;
       font-weight: bold;
       text-shadow: 1px 1px 0 #002b16;
+      align-items: center;
+      display: flex;
+      gap: 10px;
+      justify-content: space-between;
     }
     .content { padding: 10px; }
     .panel {
@@ -1051,6 +1055,7 @@
     var notesStorageKey = "gymnasticsRateGameNotes";
     var skillPresetStorageKey = "gymnasticsRateGameSkillPresets";
     var hiddenBuiltInPresetStorageKey = "gymnasticsRateGameHiddenBuiltInSkillPresets";
+    var rateGameSkillStorageBlocked = "";
     var builtInSkillPresets = [
       {
         name: "cartwheel",
@@ -1095,35 +1100,181 @@
       return String(name || "").replace(/^\s+|\s+$/g, "").toLowerCase();
     }
 
+    function blockRateGameSkillStorage(message) {
+      if (!rateGameSkillStorageBlocked) rateGameSkillStorageBlocked = message;
+      return false;
+    }
+
     function readJsonStorage(key, fallback) {
       try {
         var raw = localStorage.getItem(key);
         if (raw === null) return fallback;
         return JSON.parse(raw);
       } catch (e) {
+        blockRateGameSkillStorage(
+          "Saved skill settings need a raw backup before they can be changed."
+        );
         return fallback;
       }
     }
 
+    function notifyRateGameStorageChanged(key, oldRaw, newRaw) {
+      if (oldRaw === newRaw) return;
+      window.dispatchEvent(new CustomEvent("rate-game-storage-change", {
+        detail: {
+          key: key,
+          oldRaw: oldRaw,
+          newRaw: newRaw,
+          source: "local"
+        }
+      }));
+    }
+
     function writeJsonStorage(key, value) {
       try {
-        localStorage.setItem(key, JSON.stringify(value));
+        var oldRaw = localStorage.getItem(key);
+        var newRaw = JSON.stringify(value);
+        localStorage.setItem(key, newRaw);
+        notifyRateGameStorageChanged(key, oldRaw, newRaw);
         return true;
       } catch (e) {
         return false;
       }
     }
 
+    async function writeSkillStorageFallback(custom, hidden) {
+      var savePair = async function() {
+        var oldCustom = localStorage.getItem(skillPresetStorageKey);
+        var oldHidden = localStorage.getItem(hiddenBuiltInPresetStorageKey);
+        try {
+          var newCustom = JSON.stringify(custom);
+          var newHidden = JSON.stringify(hidden);
+          localStorage.setItem(skillPresetStorageKey, newCustom);
+          localStorage.setItem(hiddenBuiltInPresetStorageKey, newHidden);
+          notifyRateGameStorageChanged(skillPresetStorageKey, oldCustom, newCustom);
+          notifyRateGameStorageChanged(hiddenBuiltInPresetStorageKey, oldHidden, newHidden);
+          return true;
+        } catch (error) {
+          try {
+            if (oldCustom === null) localStorage.removeItem(skillPresetStorageKey);
+            else localStorage.setItem(skillPresetStorageKey, oldCustom);
+            if (oldHidden === null) localStorage.removeItem(hiddenBuiltInPresetStorageKey);
+            else localStorage.setItem(hiddenBuiltInPresetStorageKey, oldHidden);
+          } catch (rollbackError) {
+            blockRateGameSkillStorage(
+              "Skill storage could not be restored. Download a raw backup before continuing."
+            );
+          }
+          return false;
+        }
+      };
+      if (navigator.locks && navigator.locks.request) {
+        return navigator.locks.request(
+          "rate-game:skill-storage-v1",
+          { mode: "exclusive" },
+          savePair
+        );
+      }
+      return savePair();
+    }
+
     function customSkillPresets() {
       var saved = readJsonStorage(skillPresetStorageKey, {});
-      if (!saved || typeof saved !== "object" || Array.isArray(saved)) return {};
-      return saved;
+      if (!saved || typeof saved !== "object" || Array.isArray(saved)) {
+        blockRateGameSkillStorage(
+          "Saved skill settings have an invalid shape and were left unchanged."
+        );
+        return Object.create(null);
+      }
+      var safe = Object.create(null);
+      var keys = Object.keys(saved);
+      var expectedFields = [
+        "name",
+        "targetRate",
+        "rateUnit",
+        "samplePasses",
+        "roundMin",
+        "pointGoal",
+        "passGoal"
+      ].sort();
+      for (var i = 0; i < keys.length; i++) {
+        var key = keys[i];
+        var preset = saved[key];
+        var fields = preset && typeof preset === "object" && !Array.isArray(preset)
+          ? Object.keys(preset).sort()
+          : [];
+        var validFields = fields.length === expectedFields.length
+          && fields.every(function(field, index) {
+            return field === expectedFields[index];
+          });
+        var validNumber = function(value, minimum, integer) {
+          return typeof value === "string"
+            && value.trim() !== ""
+            && Number.isFinite(Number(value))
+            && Number(value) >= minimum
+            && (!integer || Number.isInteger(Number(value)));
+        };
+        var valid = validFields
+          && presetKey(key) === key
+          && key !== ""
+          && typeof preset.name === "string"
+          && preset.name.length > 0
+          && preset.name.length <= 500
+          && presetKey(preset.name) === key
+          && validNumber(preset.targetRate, 0.01, false)
+          && (preset.rateUnit === "second" || preset.rateUnit === "minute")
+          && validNumber(preset.samplePasses, 2, true)
+          && validNumber(preset.roundMin, 0.1, false)
+          && validNumber(preset.pointGoal, 1, true)
+          && validNumber(preset.passGoal, 1, true);
+        if (!valid) {
+          blockRateGameSkillStorage(
+            "A saved skill setting is invalid and was left unchanged."
+          );
+          return Object.create(null);
+        }
+        safe[key] = preset;
+      }
+      return safe;
     }
 
     function hiddenBuiltInPresets() {
       var saved = readJsonStorage(hiddenBuiltInPresetStorageKey, []);
-      if (!Array.isArray(saved)) return [];
+      if (!Array.isArray(saved)) {
+        blockRateGameSkillStorage(
+          "Hidden built-in choices have an invalid shape and were left unchanged."
+        );
+        return [];
+      }
+      var allowed = builtInSkillPresets.map(function(preset) {
+        return presetKey(preset.name);
+      });
+      var unique = Object.create(null);
+      for (var i = 0; i < saved.length; i++) {
+        var key = saved[i];
+        if (typeof key !== "string"
+          || presetKey(key) !== key
+          || allowed.indexOf(key) === -1
+          || unique[key]) {
+          blockRateGameSkillStorage(
+            "A hidden built-in choice is invalid and was left unchanged."
+          );
+          return [];
+        }
+        unique[key] = true;
+      }
       return saved;
+    }
+
+    function skillStorageCanChange() {
+      customSkillPresets();
+      hiddenBuiltInPresets();
+      if (!rateGameSkillStorageBlocked) return true;
+      setSkillPresetStatus(rateGameSkillStorageBlocked);
+      if (window.GymRateGameSync && window.GymRateGameSync.showStorageWarning) {
+        window.GymRateGameSync.showStorageWarning(rateGameSkillStorageBlocked);
+      }
+      return false;
     }
 
     function setSkillPresetStatus(text) {
@@ -1147,13 +1298,14 @@
       var hidden = hiddenBuiltInPresets();
       var custom = customSkillPresets();
       var presets = [];
-      var used = {};
+      var used = Object.create(null);
 
       for (var i = 0; i < builtInSkillPresets.length; i++) {
         var builtIn = builtInSkillPresets[i];
         var key = presetKey(builtIn.name);
-        if (hidden.indexOf(key) !== -1 && !custom[key]) continue;
-        presets.push(custom[key] || builtIn);
+        var hasCustom = Object.prototype.hasOwnProperty.call(custom, key);
+        if (hidden.indexOf(key) !== -1 && !hasCustom) continue;
+        presets.push(hasCustom ? custom[key] : builtIn);
         used[key] = true;
       }
 
@@ -1224,7 +1376,7 @@
       setSkillPresetStatus("Loaded " + preset.name + ".");
     }
 
-    function saveCurrentSkillPreset() {
+    async function saveCurrentSkillPreset() {
       var preset = collectSkillPreset();
       var key = presetKey(preset.name);
       if (!key) {
@@ -1232,21 +1384,37 @@
         return;
       }
 
+      if (!skillStorageCanChange()) return;
+      if (window.GymRateGameSync && window.GymRateGameSync.saveSkillSetting) {
+        try {
+          await window.GymRateGameSync.saveSkillSetting(key, preset);
+          renderSkillPresetOptions(key);
+          setSkillPresetStatus("Saved " + preset.name + ".");
+          updateRule();
+        } catch (error) {
+          setSkillPresetStatus(error && error.message
+            ? error.message
+            : "Skill setting was not changed.");
+        }
+        return;
+      }
+
       var custom = customSkillPresets();
       custom[key] = preset;
-      writeJsonStorage(skillPresetStorageKey, custom);
-
       var hidden = hiddenBuiltInPresets().filter(function(hiddenKey) {
         return hiddenKey !== key;
       });
-      writeJsonStorage(hiddenBuiltInPresetStorageKey, hidden);
+      if (!await writeSkillStorageFallback(custom, hidden)) {
+        setSkillPresetStatus("Skill setting was not saved.");
+        return;
+      }
 
       renderSkillPresetOptions(key);
       setSkillPresetStatus("Saved " + preset.name + ".");
       updateRule();
     }
 
-    function deleteSelectedSkillPreset() {
+    async function deleteSelectedSkillPreset() {
       var select = el("skillPreset");
       var key = select && select.value ? select.value : presetKey(skillName());
       var preset = findSkillPreset(key);
@@ -1256,22 +1424,38 @@
       }
 
       if (!confirm("Delete saved settings for " + preset.name + "?")) return;
-
-      var custom = customSkillPresets();
-      if (custom[key]) {
-        delete custom[key];
-        writeJsonStorage(skillPresetStorageKey, custom);
-      }
+      if (!skillStorageCanChange()) return;
 
       var builtInKey = "";
       for (var i = 0; i < builtInSkillPresets.length; i++) {
         if (presetKey(builtInSkillPresets[i].name) === key) builtInKey = key;
       }
 
+      if (window.GymRateGameSync && window.GymRateGameSync.deleteSkillSetting) {
+        try {
+          await window.GymRateGameSync.deleteSkillSetting(key, Boolean(builtInKey));
+          renderSkillPresetOptions("");
+          setSkillPresetStatus("Deleted " + preset.name + ".");
+        } catch (error) {
+          setSkillPresetStatus(error && error.message
+            ? error.message
+            : "Skill setting was not changed.");
+        }
+        return;
+      }
+
+      var custom = customSkillPresets();
+      if (Object.prototype.hasOwnProperty.call(custom, key)) {
+        delete custom[key];
+      }
+
+      var hidden = hiddenBuiltInPresets();
       if (builtInKey) {
-        var hidden = hiddenBuiltInPresets();
         if (hidden.indexOf(builtInKey) === -1) hidden.push(builtInKey);
-        writeJsonStorage(hiddenBuiltInPresetStorageKey, hidden);
+      }
+      if (!await writeSkillStorageFallback(custom, hidden)) {
+        setSkillPresetStatus("Skill setting was not deleted.");
+        return;
       }
 
       renderSkillPresetOptions("");
@@ -1732,7 +1916,18 @@
 
     function saveNotes() {
       try {
-        localStorage.setItem(notesStorageKey, el("notes").value);
+        if (notesTimerId !== null) {
+          clearTimeout(notesTimerId);
+          notesTimerId = null;
+        }
+        var oldRaw = localStorage.getItem(notesStorageKey);
+        var newRaw = el("notes").value;
+        if (oldRaw === newRaw) {
+          setNoteStatus("Saved");
+          return;
+        }
+        localStorage.setItem(notesStorageKey, newRaw);
+        notifyRateGameStorageChanged(notesStorageKey, oldRaw, newRaw);
         setNoteStatus("Saved");
       } catch (e) {
         setNoteStatus("Notes not saved");
@@ -2447,5 +2642,8 @@
       </div>
     </section>
   </div>
+  <link rel="stylesheet" href="rate-game-sync.css?v=1">
+  <script src="https://ryan-app-sync.ryan-666-mp3.chatgpt.site/ryan-app-sync.js"></script>
+  <script src="rate-game-sync.js?v=1"></script>
 </body>
 </html>
