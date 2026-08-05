@@ -3,6 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="application-name" content="Rate Game">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Rate Game">
+  <meta name="theme-color" content="#0f6b46">
+  <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
   <title>Rate Game</title>
   <style>
     * { box-sizing: border-box; }
@@ -2657,5 +2664,41 @@
       </div>
     </section>
   </div>
+  <script>
+    window.AppMigrationConfig = (() => {
+      const keys = [
+        "gymnasticsRateGameNotes",
+        "gymnasticsRateGameSkillPresets",
+        "gymnasticsRateGameHiddenBuiltInSkillPresets"
+      ];
+      const parse = (records, key, fallback) => {
+        const raw = records.has(key) ? records.get(key) : null;
+        if (raw === null) return fallback;
+        try { return JSON.parse(raw); } catch (_error) { throw new Error("Rate Game skill settings are not valid JSON."); }
+      };
+      return {
+        appId: "rate-game",
+        ownedKeys: keys,
+        validateRecords(records) {
+          const custom = parse(records, keys[1], {});
+          const hidden = parse(records, keys[2], []);
+          if (!custom || typeof custom !== "object" || Array.isArray(custom)) {
+            throw new Error("Rate Game custom skill presets have an invalid format.");
+          }
+          if (!Array.isArray(hidden) || !hidden.every((value) => typeof value === "string")) {
+            throw new Error("Rate Game hidden preset settings have an invalid format.");
+          }
+          const notes = records.has(keys[0]) ? records.get(keys[0]) : null;
+          if (notes !== null && typeof notes !== "string") throw new Error("Rate Game notes are invalid.");
+        },
+        summarizeRecords(records) {
+          const custom = parse(records, keys[1], {});
+          const count = Object.keys(custom).length;
+          return `${count} custom skill preset${count === 1 ? "" : "s"}, notes, and Rate Game settings`;
+        }
+      };
+    })();
+  </script>
+  <script src="migration-transfer.js"></script>
 </body>
 </html>
