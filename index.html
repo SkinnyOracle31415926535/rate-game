@@ -2676,6 +2676,217 @@
         if (raw === null) return fallback;
         try { return JSON.parse(raw); } catch (_error) { throw new Error("Rate Game skill settings are not valid JSON."); }
       };
+      const object = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value));
+      const exact = (value, expected) => object(value)
+        && Object.keys(value).sort().join("\u001f") === expected.slice().sort().join("\u001f");
+      const stable = (value) => {
+        if (value === null || typeof value !== "object") return JSON.stringify(value);
+        if (Array.isArray(value)) return "[" + value.map(stable).join(",") + "]";
+        return "{" + Object.keys(value).sort().map((key) => JSON.stringify(key) + ":" + stable(value[key])).join(",") + "}";
+      };
+      const same = (left, right) => stable(left) === stable(right);
+      const presetFields = [
+        "name", "targetRate", "rateUnit", "samplePasses", "roundMin", "pointGoal", "passGoal"
+      ];
+      const validNumber = (value, minimum, integer) => typeof value === "string"
+        && value.trim() !== ""
+        && Number.isFinite(Number(value))
+        && Number(value) >= minimum
+        && (!integer || Number.isInteger(Number(value)));
+      const validPreset = (key, preset) => exact(preset, presetFields)
+        && typeof key === "string"
+        && presetKey(key) === key
+        && key !== ""
+        && typeof preset.name === "string"
+        && preset.name.length > 0
+        && preset.name.length <= 500
+        && presetKey(preset.name) === key
+        && validNumber(preset.targetRate, 0.01, false)
+        && (preset.rateUnit === "second" || preset.rateUnit === "minute")
+        && validNumber(preset.samplePasses, 2, true)
+        && validNumber(preset.roundMin, 0.1, false)
+        && validNumber(preset.pointGoal, 1, true)
+        && validNumber(preset.passGoal, 1, true);
+      const builtInKeys = new Set(builtInSkillPresets.map((preset) => presetKey(preset.name)));
+      const requireLockSupport = () => {
+        if (!navigator.locks || typeof navigator.locks.request !== "function") {
+          throw new Error("Rate Game private sync requires this browser’s storage lock support.");
+        }
+      };
+      const withSkillLock = (task) => {
+        requireLockSupport();
+        return navigator.locks.request("rate-game:skill-storage-v1", { mode: "exclusive" }, task);
+      };
+      const digest = async (value) => {
+        if (!window.crypto?.subtle) throw new Error("Secure hashing is required for Rate Game sync.");
+        const bytes = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+        return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      };
+      const recordId = async (kind, key) => kind + "-" + await digest("rate-game\u001f" + kind + "\u001f" + key);
+      const readSkillData = () => {
+        const custom = customSkillPresets();
+        const hidden = hiddenBuiltInPresets();
+        if (rateGameSkillStorageBlocked) throw new Error(rateGameSkillStorageBlocked);
+        return { custom, hidden };
+      };
+      const semanticRecords = async () => {
+        requireLockSupport();
+        const records = [];
+        const notes = localStorage.getItem(notesStorageKey);
+        if (notes !== null) {
+          if (new TextEncoder().encode(notes).byteLength > 900 * 1024) {
+            throw new Error("Rate Game notes are too large for private sync.");
+          }
+          records.push({ collection: "notes", recordId: "current", value: { text: notes } });
+        }
+        const data = readSkillData();
+        for (const key of Object.keys(data.custom).sort()) {
+          const preset = data.custom[key];
+          if (!validPreset(key, preset)) throw new Error("A Rate Game preset needs review before syncing.");
+          records.push({
+            collection: "skill_presets",
+            recordId: await recordId("preset", key),
+            value: { key, preset }
+          });
+        }
+        for (const key of data.hidden.slice().sort()) {
+          if (!builtInKeys.has(key)) throw new Error("A hidden Rate Game preset needs review before syncing.");
+          records.push({
+            collection: "hidden_built_ins",
+            recordId: await recordId("hidden", key),
+            value: { key }
+          });
+        }
+        return records;
+      };
+      const currentRecord = async (record) => {
+        const records = await semanticRecords();
+        return records.find((item) => item.collection === record.collection && item.recordId === record.recordId)
+          || { collection: record.collection, recordId: record.recordId, deleted: true };
+      };
+      const assertCurrent = async (expected) => {
+        const actual = await currentRecord(expected);
+        if (!same(actual, expected)) {
+          throw new Error("A newer Rate Game edit was preserved instead of a stale sync change.");
+        }
+      };
+      const writeSkillPairUnlocked = (custom, hidden) => {
+        const oldCustom = localStorage.getItem(skillPresetStorageKey);
+        const oldHidden = localStorage.getItem(hiddenBuiltInPresetStorageKey);
+        const nextCustom = JSON.stringify(custom);
+        const nextHidden = JSON.stringify(hidden);
+        try {
+          localStorage.setItem(skillPresetStorageKey, nextCustom);
+          localStorage.setItem(hiddenBuiltInPresetStorageKey, nextHidden);
+          if (localStorage.getItem(skillPresetStorageKey) !== nextCustom
+            || localStorage.getItem(hiddenBuiltInPresetStorageKey) !== nextHidden) {
+            throw new Error("Rate Game could not verify its skill settings save.");
+          }
+          notifyRateGameStorageChanged(skillPresetStorageKey, oldCustom, nextCustom);
+          notifyRateGameStorageChanged(hiddenBuiltInPresetStorageKey, oldHidden, nextHidden);
+        } catch (error) {
+          try {
+            if (oldCustom === null) localStorage.removeItem(skillPresetStorageKey);
+            else localStorage.setItem(skillPresetStorageKey, oldCustom);
+            if (oldHidden === null) localStorage.removeItem(hiddenBuiltInPresetStorageKey);
+            else localStorage.setItem(hiddenBuiltInPresetStorageKey, oldHidden);
+          } catch (_rollbackError) {
+            blockRateGameSkillStorage("Rate Game skill settings could not be restored.");
+          }
+          throw error;
+        }
+      };
+      const validateSemanticRecord = async (record) => {
+        if (!record || !["notes", "skill_presets", "hidden_built_ins"].includes(record.collection)) return false;
+        if (record.collection === "notes") {
+          return record.recordId === "current"
+            && (record.deleted || exact(record.value, ["text"]) && typeof record.value.text === "string");
+        }
+        if (record.collection === "skill_presets") {
+          if (record.deleted) return /^preset-[a-f0-9]{64}$/.test(record.recordId);
+          return exact(record.value, ["key", "preset"])
+            && validPreset(record.value.key, record.value.preset)
+            && record.recordId === await recordId("preset", record.value.key);
+        }
+        if (record.deleted) return /^hidden-[a-f0-9]{64}$/.test(record.recordId);
+        return exact(record.value, ["key"])
+          && builtInKeys.has(record.value.key)
+          && record.recordId === await recordId("hidden", record.value.key);
+      };
+      const applySemanticRemote = async (record, metadata = {}) => {
+        if (metadata.expectedLocal) await assertCurrent(metadata.expectedLocal);
+        if (record.collection === "notes") {
+          const textarea = el("notes");
+          const current = localStorage.getItem(notesStorageKey);
+          if (textarea && textarea.value !== (current === null ? "" : current)) {
+            throw new Error("An unsaved Rate Game note was preserved.");
+          }
+          const next = record.deleted ? null : record.value.text;
+          if (current === next) return;
+          if (next === null) localStorage.removeItem(notesStorageKey);
+          else localStorage.setItem(notesStorageKey, next);
+          if (localStorage.getItem(notesStorageKey) !== next) {
+            throw new Error("Rate Game could not verify the synchronized note.");
+          }
+          notifyRateGameStorageChanged(notesStorageKey, current, next);
+          if (textarea) textarea.value = next || "";
+          setNoteStatus("Saved");
+          return;
+        }
+        await withSkillLock(async () => {
+          if (metadata.expectedLocal) await assertCurrent(metadata.expectedLocal);
+          const data = readSkillData();
+          if (record.collection === "skill_presets") {
+            if (record.deleted) {
+              let key = "";
+              for (const candidate of Object.keys(data.custom)) {
+                if (record.recordId === await recordId("preset", candidate)) {
+                  key = candidate;
+                  break;
+                }
+              }
+              if (key) delete data.custom[key];
+            } else {
+              data.custom[record.value.key] = record.value.preset;
+            }
+          } else if (record.collection === "hidden_built_ins") {
+            if (record.deleted) {
+              const nextHidden = [];
+              for (const candidate of data.hidden) {
+                if (record.recordId !== await recordId("hidden", candidate)) nextHidden.push(candidate);
+              }
+              data.hidden = nextHidden;
+            } else if (!data.hidden.includes(record.value.key)) {
+              data.hidden.push(record.value.key);
+            }
+          } else {
+            throw new Error("Rate Game sync collection is invalid.");
+          }
+          writeSkillPairUnlocked(data.custom, data.hidden);
+        });
+      };
+      window.GymRateGameSync = Object.freeze({
+        async saveSkillSetting(key, preset) {
+          if (!validPreset(key, preset)) throw new Error("That Rate Game skill setting is invalid.");
+          await withSkillLock(async () => {
+            const data = readSkillData();
+            data.custom[key] = preset;
+            data.hidden = data.hidden.filter((hiddenKey) => hiddenKey !== key);
+            writeSkillPairUnlocked(data.custom, data.hidden);
+          });
+        },
+        async deleteSkillSetting(key, builtIn) {
+          await withSkillLock(async () => {
+            const data = readSkillData();
+            delete data.custom[key];
+            if (builtIn && !data.hidden.includes(key)) data.hidden.push(key);
+            writeSkillPairUnlocked(data.custom, data.hidden);
+          });
+        },
+        showStorageWarning(message) {
+          setSkillPresetStatus(message);
+        }
+      });
       return {
         appId: "rate-game",
         ownedKeys: keys,
@@ -2695,10 +2906,28 @@
           const custom = parse(records, keys[1], {});
           const count = Object.keys(custom).length;
           return `${count} custom skill preset${count === 1 ? "" : "s"}, notes, and Rate Game settings`;
-        }
+        },
+        semanticSync: {
+          collections: ["notes", "skill_presets", "hidden_built_ins"],
+          listRecords: semanticRecords,
+          validateRecord: validateSemanticRecord,
+          async verifyLocal(record) {
+            await assertCurrent(record);
+          },
+          applyRemote: applySemanticRemote,
+          priority(record) {
+            if (record.deleted) return 10;
+            if (record.collection === "skill_presets") return 0;
+            if (record.collection === "hidden_built_ins") return 1;
+            return 2;
+          }
+        },
+        beforeExport: () => saveNotes(),
+        beforeReplace: () => saveNotes()
       };
     })();
   </script>
+  <script src="semantic-sync.js"></script>
   <script src="migration-transfer.js"></script>
 </body>
 </html>
